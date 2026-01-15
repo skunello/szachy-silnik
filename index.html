@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <title>Szachy Silnik C++ - Wersja Ostateczna</title>
+    <style>
+        :root {
+            --bg: #121212; --panel: #1e1e1e; --sq-light: #f0d9b5; --sq-dark: #b58863; --accent: #4caf50;
+        }
+        body { 
+            background: var(--bg); color: #e0e0e0; font-family: 'Segoe UI', sans-serif; 
+            display: flex; justify-content: center; align-items: center; 
+            min-height: 100vh; margin: 0; overflow: hidden;
+        }
+        .container { display: flex; gap: 30px; background: var(--panel); padding: 25px; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,0.6); position: relative; }
+        #board { display: grid; grid-template-columns: repeat(8, 75px); grid-template-rows: repeat(8, 75px); border: 5px solid #333; }
+        .sq { width: 75px; height: 75px; display: flex; justify-content: center; align-items: center; font-size: 60px; cursor: pointer; color: #000; position: relative; }
+        .light { background: var(--sq-light); }
+        .dark { background: var(--sq-dark); }
+        .selected { background: rgba(255, 255, 0, 0.5) !important; }
+        .possible-move::after { content: ""; width: 22px; height: 22px; background: rgba(0, 0, 0, 0.2); border-radius: 50%; position: absolute; }
+        .controls { width: 320px; display: flex; flex-direction: column; gap: 15px; }
+        .status { font-size: 20px; font-weight: bold; color: var(--accent); text-align: center; text-transform: uppercase; }
+        .history { height: 320px; background: #181818; border-radius: 6px; padding: 10px; overflow-y: auto; font-family: monospace; border-left: 4px solid var(--accent); font-size: 13px; }
+        select, button { padding: 12px; border-radius: 6px; border: none; font-weight: bold; cursor: pointer; }
+        select { background: #fff; color: #000; font-size: 16px; }
+        button { background: #c62828; color: white; transition: 0.2s; }
+        button:hover { filter: brightness(1.2); }
+        #game-over { display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.85); border-radius: 12px; flex-direction: column; justify-content: center; align-items: center; z-index: 100; }
+        #game-over h1 { color: var(--accent); font-size: 40px; margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="game-over">
+        <h1 id="winner-text">WYGRANA!</h1>
+        <p id="sub-text" style="font-size: 20px;">Szach mat</p>
+        <button onclick="location.reload()" style="background: var(--accent); width: 200px; margin-top: 15px;">ZAGRAJ PONOWNIE</button>
+    </div>
+    <div id="board"></div>
+    <div class="controls">
+        <div class="status" id="status">TWÓJ RUCH (Białe)</div>
+        <div id="check-alert" style="color: #ff4444; font-weight: bold; text-align: center; display: none;">!!! SZACH !!!</div>
+        <label style="color:#888; font-size:12px; margin-bottom:-10px;">Poziom bota:</label>
+        <select id="lvl">
+            <option value="2">Łatwy (Szybki)</option>
+            <option value="3" selected>Średni (Zrównoważony)</option>
+            <option value="4">Ekspert (Głęboka analiza)</option>
+        </select>
+        <div class="history" id="history">--- Historia ruchów ---<br></div>
+        <button onclick="location.reload()">ZRESETUJ GRĘ</button>
+    </div>
+</div>
+
+<script>
+    const PIECES = { EMPTY: 0, PAWN: 1, KNIGHT: 2, BISHOP: 3, ROOK: 4, QUEEN: 5, KING: 6 };
+    const COLORS = { NONE: 0, WHITE: 1, BLACK: 2 };
+    const pieceIcons = { '1_1': '♙', '1_2': '♘', '1_3': '♗', '1_4': '♖', '1_5': '♕', '1_6': '♔', '2_1': '♟', '2_2': '♞', '2_3': '♝', '2_4': '♜', '2_5': '♛', '2_6': '♚' };
+    const pawnPST = [[0,0,0,0,0,0,0,0],[50,50,50,50,50,50,50,50],[10,10,20,30,30,20,10,10],[5,5,10,25,25,10,5,5],[0,0,0,20,20,0,0,0],[5,-5,-10,0,0,-10,-5,5],[5,10,10,-20,-20,10,10,5],[0,0,0,0,0,0,0,0]];
+    
+    let board = [];
+    let selected = null;
+    let possibleMoves = [];
+    let currentTurn = COLORS.WHITE;
+    let gameActive = true;
+
+    function initBoard() {
+        for(let r=0; r<8; r++) {
+            board[r] = [];
+            for(let c=0; c<8; c++) board[r][c] = { type: PIECES.EMPTY, color: COLORS.NONE, hasMoved: false };
+        }
+        const layout = [PIECES.ROOK, PIECES.KNIGHT, PIECES.BISHOP, PIECES.QUEEN, PIECES.KING, PIECES.BISHOP, PIECES.KNIGHT, PIECES.ROOK];
+        for(let i=0; i<8; i++) {
+            board[0][i] = { type: layout[i], color: COLORS.BLACK };
+            board[1][i] = { type: PIECES.PAWN, color: COLORS.BLACK };
+            board[6][i] = { type: PIECES.PAWN, color: COLORS.WHITE };
+            board[7][i] = { type: layout[i], color: COLORS.WHITE };
+        }
+    }
+
+    function isPathClear(r1, c1, r2, c2, b = board) {
+        let dr = Math.sign(r2 - r1), dc = Math.sign(c2 - c1);
+        let r = r1 + dr, c = c1 + dc;
+        while(r !== r2 || c !== c2) {
+            if(b[r][c].type !== PIECES.EMPTY) return false;
+            r += dr; c += dc;
+        }
+        return true;
+    }
+
+    function isValidMove(r1, c1, r2, c2, b = board, ignoreCheck = false) {
+        let p = b[r1][c1]; let t = b[r2][c2];
+        if(p.type === PIECES.EMPTY || (!ignoreCheck && t.type !== PIECES.EMPTY && t.color === p.color)) return false;
+        let dr = Math.abs(r2 - r1), dc = Math.abs(c2 - c1);
+        let valid = false;
+        switch(p.type) {
+            case PIECES.PAWN:
+                let dir = (p.color === COLORS.WHITE) ? -1 : 1;
+                if(c1 === c2 && t.type === PIECES.EMPTY && r2 - r1 === dir) valid = true;
+                else if(c1 === c2 && r1 === (p.color === COLORS.WHITE ? 6 : 1) && r2 - r1 === 2*dir && b[r1+dir][c1].type === PIECES.EMPTY && t.type === PIECES.EMPTY) valid = true;
+                else if(dc === 1 && r2 - r1 === dir && t.type !== PIECES.EMPTY) valid = true;
+                break;
+            case PIECES.KNIGHT: valid = (dr === 2 && dc === 1) || (dr === 1 && dc === 2); break;
+            case PIECES.ROOK: valid = (r1 === r2 || c1 === c2) && isPathClear(r1, c1, r2, c2, b); break;
+            case PIECES.BISHOP: valid = (dr === dc) && isPathClear(r1, c1, r2, c2, b); break;
+            case PIECES.QUEEN: valid = (r1 === r2 || c1 === c2 || dr === dc) && isPathClear(r1, c1, r2, c2, b); break;
+            case PIECES.KING:
+                if(!ignoreCheck && dr === 0 && dc === 2) {
+                    if(p.hasMoved || isCheck(p.color, b)) return false;
+                    let rookCol = (c2 > c1) ? 7 : 0;
+                    if(b[r1][rookCol].type !== PIECES.ROOK || b[r1][rookCol].hasMoved) return false;
+                    valid = isPathClear(r1, c1, r1, rookCol, b);
+                } else valid = dr <= 1 && dc <= 1;
+                break;
+        }
+        if(valid && !ignoreCheck) {
+            let t1 = b[r1][c1], t2 = b[r2][c2];
+            b[r2][c2] = t1; b[r1][c1] = {type:0, color:0};
+            let check = isCheck(p.color, b);
+            b[r1][c1] = t1; b[r2][c2] = t2;
+            if(check) return false;
+        }
+        return valid;
+    }
+
+    function isCheck(color, b = board) {
+        let kr, kc;
+        for(let r=0; r<8; r++) for(let c=0; c<8; c++) if(b[r][c].type === PIECES.KING && b[r][c].color === color) { kr=r; kc=c; }
+        let enemy = color === COLORS.WHITE ? COLORS.BLACK : COLORS.WHITE;
+        for(let r=0; r<8; r++) for(let c=0; c<8; c++) if(b[r][c].color === enemy && isValidMove(r, c, kr, kc, b, true)) return true;
+        return false;
+    }
+
+    function evaluate() {
+        const vals = [0, 100, 320, 330, 500, 900, 20000];
+        let score = 0;
+        for(let r=0; r<8; r++) for(let c=0; c<8; c++) {
+            let p = board[r][c]; if(!p.type) continue;
+            let v = vals[p.type];
+            if(p.type === PIECES.PAWN) v += (p.color === COLORS.WHITE ? pawnPST[r][c] : pawnPST[7-r][c]);
+            score += (p.color === COLORS.WHITE ? v : -v);
+        }
+        return score;
+    }
+
+    function minimax(depth, isMax, alpha, beta) {
+        if(depth === 0) return evaluate();
+        let best = isMax ? -100000 : 100000;
+        let col = isMax ? COLORS.WHITE : COLORS.BLACK;
+        for(let r1=0; r1<8; r1++) for(let c1=0; c1<8; c1++) {
+            if(board[r1][c1].color === col) {
+                for(let r2=0; r2<8; r2++) for(let c2=0; c2<8; c2++) {
+                    if(isValidMove(r1, c1, r2, c2)) {
+                        let t1 = board[r1][c1], t2 = board[r2][c2];
+                        board[r2][c2] = t1; board[r1][c1] = {type:0, color:0};
+                        let res = minimax(depth-1, !isMax, alpha, beta);
+                        board[r1][c1] = t1; board[r2][c2] = t2;
+                        if(isMax) { best = Math.max(best, res); alpha = Math.max(alpha, best); }
+                        else { best = Math.min(best, res); beta = Math.min(beta, best); }
+                        if(beta <= alpha) return best;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    function executeMove(r1, c1, r2, c2) {
+        if(board[r1][c1].type === PIECES.KING && Math.abs(c2-c1) === 2) {
+            let rc = (c2 > c1) ? 7 : 0; let nrc = (c2 > c1) ? 5 : 3;
+            board[r1][nrc] = board[r1][rc]; board[r1][rc] = {type:0, color:0};
+        }
+        board[r2][c2] = board[r1][c1]; board[r2][c2].hasMoved = true;
+        board[r1][c1] = {type:0, color:0};
+        addHistory(`${currentTurn === COLORS.WHITE ? 'TY' : 'BOT'}: ${String.fromCharCode(97+c1)}${8-r1} ➔ ${String.fromCharCode(97+c2)}${8-r2}`);
+    }
+
+    function aiMove() {
+        if(!gameActive) return;
+        let d = parseInt(document.getElementById('lvl').value);
+        let bestV = 100000, move = null;
+        for(let r1=0; r1<8; r1++) for(let c1=0; c1<8; c1++) {
+            if(board[r1][c1].color === COLORS.BLACK) {
+                for(let r2=0; r2<8; r2++) for(let c2=0; c2<8; c2++) {
+                    if(isValidMove(r1, c1, r2, c2)) {
+                        let t1 = board[r1][c1], t2 = board[r2][c2];
+                        board[r2][c2] = t1; board[r1][c1] = {type:0, color:0};
+                        let v = minimax(d-1, true, -100000, 100000);
+                        board[r1][c1] = t1; board[r2][c2] = t2;
+                        if(v < bestV) { bestV = v; move = {r1,c1,r2,c2}; }
+                    }
+                }
+            }
+        }
+        if(move) executeMove(move.r1, move.c1, move.r2, move.c2);
+        currentTurn = COLORS.WHITE; updateUI(); checkEnd();
+    }
+
+    function checkEnd() {
+        let m = false;
+        for(let r1=0; r1<8; r1++) for(let c1=0; c1<8; c1++) {
+            if(board[r1][c1].color === currentTurn) {
+                for(let r2=0; r2<8; r2++) for(let c2=0; c2<8; c2++) if(isValidMove(r1, c1, r2, c2)) { m = true; break; }
+            }
+            if(m) break;
+        }
+        if(!m) {
+            gameActive = false; document.getElementById('game-over').style.display = 'flex';
+            if(isCheck(currentTurn)) document.getElementById('winner-text').innerText = currentTurn === COLORS.WHITE ? "WYGRAŁY CZARNE!" : "WYGRAŁY BIAŁE!";
+            else { document.getElementById('winner-text').innerText = "REMIS!"; document.getElementById('sub-text').innerText = "Pat"; }
+        }
+    }
+
+    function updateUI() {
+        const bd = document.getElementById('board'); bd.innerHTML = '';
+        for(let r=0; r<8; r++) for(let c=0; c<8; c++) {
+            const sq = document.createElement('div'); sq.className = `sq ${(r+c)%2===0 ? 'light' : 'dark'}`;
+            if(selected && selected.r === r && selected.c === c) sq.classList.add('selected');
+            if(possibleMoves.some(m => m.r === r && m.c === c)) sq.classList.add('possible-move');
+            let p = board[r][c]; if(p.type) sq.innerText = pieceIcons[p.color+'_'+p.type];
+            sq.onclick = () => {
+                if(!gameActive || currentTurn !== COLORS.WHITE) return;
+                if(!selected) { if(board[r][c].color === COLORS.WHITE) { selected = {r, c}; possibleMoves = []; for(let tr=0; tr<8; tr++) for(let tc=0; tc<8; tc++) if(isValidMove(r, c, tr, tc)) possibleMoves.push({r: tr, c: tc}); updateUI(); } }
+                else { if(isValidMove(selected.r, selected.c, r, c)) { executeMove(selected.r, selected.c, r, c); currentTurn = COLORS.BLACK; selected = null; possibleMoves = []; updateUI(); checkEnd(); if(gameActive) setTimeout(aiMove, 600); } else { selected = null; possibleMoves = []; updateUI(); } }
+            };
+            bd.appendChild(sq);
+        }
+        document.getElementById('status').innerText = currentTurn === COLORS.WHITE ? "TWÓJ RUCH (Białe)" : "BOT MYŚLI...";
+        document.getElementById('check-alert').style.display = isCheck(COLORS.WHITE) ? 'block' : 'none';
+    }
+
+    function addHistory(txt) { const h = document.getElementById('history'); h.innerHTML += txt + "<br>"; h.scrollTop = h.scrollHeight; }
+    initBoard(); updateUI();
+</script>
+</body>
+</html>
